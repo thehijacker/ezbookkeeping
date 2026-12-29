@@ -243,6 +243,12 @@
                                                             </v-menu>
                                                         </v-btn>
                                                         <v-btn class="ms-1" density="comfortable" color="default" variant="text"
+                                                               :disabled="loading" :prepend-icon="mdiFileCompare"
+                                                               @click="bankStatementComparisonDialog?.open({ account: element.getAccountOrSubAccount(activeSubAccount[element.id]) })"
+                                                               v-if="element.type === AccountType.SingleAccount.type || element.getSubAccount(activeSubAccount[element.id])">
+                                                            {{ tt('Compare with Bank Statement') }}
+                                                        </v-btn>
+                                                        <v-btn class="ms-1" density="comfortable" color="default" variant="text"
                                                                :class="{ 'd-none': loading, 'hover-display': !loading }"
                                                                :disabled="loading"
                                                                :prepend-icon="element.isAccountOrSubAccountHidden(activeSubAccount[element.id]) ? mdiEyeOutline : mdiEyeOffOutline"
@@ -324,6 +330,7 @@
     <edit-dialog ref="editDialog" />
     <reconciliation-statement-dialog ref="reconciliationStatementDialog"
                                      @error="onShowDateRangeError" />
+    <bank-statement-comparison-dialog ref="bankStatementComparisonDialog" />
     <move-all-transactions-dialog ref="moveAllTransactionsDialog" />
     <clear-all-transactions-dialog ref="clearAllTransactionsDialog" />
 
@@ -339,6 +346,7 @@
 import ConfirmDialog from '@/components/desktop/ConfirmDialog.vue';
 import EditDialog from './list/dialogs/EditDialog.vue';
 import ReconciliationStatementDialog from './list/dialogs/ReconciliationStatementDialog.vue';
+import BankStatementComparisonDialog from './list/dialogs/BankStatementComparisonDialog.vue';
 import MoveAllTransactionsDialog from '@/views/desktop/accounts/list/dialogs/MoveAllTransactionsDialog.vue';
 import ClearAllTransactionsDialog from '@/views/desktop/accounts/list/dialogs/ClearAllTransactionsDialog.vue';
 import AccountFilterSettingsDialog from '@/views/desktop/common/dialogs/AccountFilterSettingsDialog.vue';
@@ -382,6 +390,7 @@ import {
     mdiDeleteOutline,
     mdiListBoxOutline,
     mdiInvoiceListOutline,
+    mdiFileCompare,
     mdiDrag,
     mdiDotsVertical
 } from '@mdi/js';
@@ -389,6 +398,7 @@ import {
 type ConfirmDialogType = InstanceType<typeof ConfirmDialog>;
 type EditDialogType = InstanceType<typeof EditDialog>;
 type ReconciliationStatementDialogType = InstanceType<typeof ReconciliationStatementDialog>;
+type BankStatementComparisonDialogType = InstanceType<typeof BankStatementComparisonDialog>;
 type MoveAllTransactionsDialogType = InstanceType<typeof MoveAllTransactionsDialog>;
 type ClearAllTransactionsDialogType = InstanceType<typeof ClearAllTransactionsDialog>;
 
@@ -426,6 +436,7 @@ const desktopPageStore = useDesktopPageStore();
 const confirmDialog = useTemplateRef<ConfirmDialogType>('confirmDialog');
 const editDialog = useTemplateRef<EditDialogType>('editDialog');
 const reconciliationStatementDialog = useTemplateRef<ReconciliationStatementDialogType>('reconciliationStatementDialog');
+const bankStatementComparisonDialog = useTemplateRef<BankStatementComparisonDialogType>('bankStatementComparisonDialog');
 const moveAllTransactionsDialog = useTemplateRef<MoveAllTransactionsDialogType>('moveAllTransactionsDialog');
 const clearAllTransactionsDialog = useTemplateRef<ClearAllTransactionsDialogType>('clearAllTransactionsDialog');
 
