@@ -143,6 +143,22 @@ describe('compareBankStatement', () => {
         expect(result.missingInBook).toEqual([banks[0]]);
     });
 
+    it('uses the time to find the missing one of equal payments on the same day', () => {
+        const morning = { ...bank('2001-05-04', '2001-05-05', -70), valueTime: '08:00:00' };
+        const noon = { ...bank('2001-05-04', '2001-05-05', -70), valueTime: '11:30:00' };
+        const evening = { ...bank('2001-05-04', '2001-05-05', -70), valueTime: '19:00:00' };
+
+        expect(compareBankStatement([noon, morning], [{ ...book('2001-05-04', -70), time: '11:31:00' }], 3).missingInBook).toEqual([morning]);
+        expect(compareBankStatement([noon, morning], [{ ...book('2001-05-04', -70), time: '08:05:00' }], 3).missingInBook).toEqual([noon]);
+        expect(compareBankStatement([morning, noon, evening], [{ ...book('2001-05-04', -70), time: '19:02:00' }, { ...book('2001-05-04', -70), time: '08:00:00' }], 3).missingInBook).toEqual([noon]);
+    });
+
+    it('prefers the purchase date over other days until the booking date', () => {
+        const banks = [bank('2001-05-01', '2001-05-03', -70), bank('2001-05-03', '2001-05-05', -70)];
+        expect(compareBankStatement(banks, [book('2001-05-03', -70)], 3).missingInBook).toEqual([banks[0]]);
+        expect(compareBankStatement([...banks].reverse(), [book('2001-05-01', -70)], 3).missingInBook).toEqual([banks[1]]);
+    });
+
     it('matches an uncertain direction in both directions', () => {
         const result = compareBankStatement([bank('2001-12-03', '2001-12-05', -1234, true)], [book('2001-12-04', 1234)], 0);
         expect(result.matched).toHaveLength(1);

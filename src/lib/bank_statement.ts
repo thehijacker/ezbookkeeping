@@ -3,7 +3,10 @@ import { TransactionType } from '@/core/transaction.ts';
 
 import type { TransactionInfoResponse, TransactionReconciliationStatementResponseItem } from '@/models/transaction.ts';
 
-const MILLISECONDS_PER_DAY: number = 24 * 60 * 60 * 1000;
+const SECONDS_PER_DAY: number = 24 * 60 * 60;
+const MILLISECONDS_PER_DAY: number = SECONDS_PER_DAY * 1000;
+// one day outside of the statement dates always counts more than any difference within them
+const DAY_OUTSIDE_COST: number = 100 * SECONDS_PER_DAY;
 
 const VALUE_DATE_COLUMN: string = 'datum valute';
 const BOOKING_DATE_COLUMN_PREFIX: string = 'datum knji';
@@ -44,6 +47,8 @@ export interface BankStatement {
 
 export interface BookTransaction<T> {
     readonly date: TextualYearMonthDay;
+    // the local time (HH:mm:ss)
+    readonly time?: string;
     readonly signedAmount: number;
     readonly source: T;
 }
@@ -338,17 +343,29 @@ function getDaysBetween(bankTransaction: BankStatementTransaction, bookDate: Tex
     return Math.max(Math.min(valueDay, bookingDay) - day, day - Math.max(valueDay, bookingDay), 0);
 }
 
-// pairs two lists having the same amount, first maximizes the count of pairs and then minimizes the date differences
+function toSecondOfDay(time: string | undefined): number {
+    const [hour, minute, second] = (time ?? '').split(':').map(Number);
+    return (hour || 0) * 3600 + (minute || 0) * 60 + (second || 0);
+}
+
+// the difference to the purchase itself, the time only counts if the statement contains it
+function getSecondsToValueDate<T>(bankTransaction: BankStatementTransaction, bookTransaction: BookTransaction<T>): number {
+    const days = toDayNumber(bookTransaction.date) - toDayNumber(bankTransaction.valueDate);
+    const seconds = bankTransaction.valueTime && bookTransaction.time ? toSecondOfDay(bookTransaction.time) - toSecondOfDay(bankTransaction.valueTime) : 0;
+    return Math.abs(days * SECONDS_PER_DAY + seconds);
+}
+
+// pairs two lists having the same amount, first maximizes the count of pairs and then minimizes the date and time differences
 function pairByDate<T>(bankTransactions: BankStatementTransaction[], bookTransactions: BookTransaction<T>[], toleranceDays: number): BankStatementMatch<T>[] {
-    const banks = [...bankTransactions].sort((a, b) => toDayNumber(a.valueDate) - toDayNumber(b.valueDate) || toDayNumber(a.bookingDate) - toDayNumber(b.bookingDate));
-    const books = [...bookTransactions].sort((a, b) => toDayNumber(a.date) - toDayNumber(b.date));
-    // every pair is worth more than all date differences together, so the count of pairs always takes precedence
-    const pairScore = (toleranceDays + 1) * (Math.min(banks.length, books.length) + 1);
+    const banks = [...bankTransactions].sort((a, b) => toDayNumber(a.valueDate) - toDayNumber(b.valueDate) || toSecondOfDay(a.valueTime) - toSecondOfDay(b.valueTime) || toDayNumber(a.bookingDate) - toDayNumber(b.bookingDate));
+    const books = [...bookTransactions].sort((a, b) => toDayNumber(a.date) - toDayNumber(b.date) || toSecondOfDay(a.time) - toSecondOfDay(b.time));
+    // every pair is worth more than all differences together, so the count of pairs always takes precedence
+    const pairScore = (toleranceDays + 1) * DAY_OUTSIDE_COST * (Math.min(banks.length, books.length) + 1);
     const scores: number[][] = Array.from({ length: banks.length + 1 }, () => new Array<number>(books.length + 1).fill(0));
 
     const getPairScore = (i: number, j: number): number => {
         const days = getDaysBetween(banks[i]!, books[j]!.date);
-        return days <= toleranceDays ? pairScore - days : -1;
+        return days <= toleranceDays ? pairScore - days * DAY_OUTSIDE_COST - Math.min(getSecondsToValueDate(banks[i]!, books[j]!), DAY_OUTSIDE_COST - 1) : -1;
     };
 
     for (let i = banks.length - 1; i >= 0; i--) {

@@ -392,11 +392,16 @@ function loadBookTransactions(): void {
         loadHistoryTransactions(toDateTime(dates[0]!).subtract(HISTORY_MONTHS_TO_LOAD, 'months').getUnixTime(), endTime)
     ])).then(([result, history]) => {
         historyTransactions.value = history;
-        bookTransactions.value = result.transactions.map(item => ({
-            date: parseDateTimeFromUnixTimeWithTimezoneOffset(item.time, item.utcOffset).getGregorianCalendarYearDashMonthDashDay(),
-            signedAmount: getSignedAmountInAccount(item, accountId),
-            source: item
-        }));
+        bookTransactions.value = result.transactions.map(item => {
+            const dateTime = parseDateTimeFromUnixTimeWithTimezoneOffset(item.time, item.utcOffset);
+
+            return {
+                date: dateTime.getGregorianCalendarYearDashMonthDashDay(),
+                time: [dateTime.getHour(), dateTime.getMinute(), dateTime.getSecond()].join(':'),
+                signedAmount: getSignedAmountInAccount(item, accountId),
+                source: item
+            };
+        });
         loading.value = false;
     }).catch(error => {
         loading.value = false;
