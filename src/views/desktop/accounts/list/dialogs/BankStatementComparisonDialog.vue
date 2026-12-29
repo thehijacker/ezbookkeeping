@@ -4,6 +4,9 @@
                                   :title="tt('Compare with Bank Statement')" :cancel-button-title="tt('Close')"
                                   @cancel="showState = false">
             <template #toolbar>
+                <v-select class="me-2" density="compact" width="200" :label="tt('Bank Sub-account')" :disabled="loading"
+                          :items="products" v-model="selectedProduct" @update:model-value="loadBookTransactions"
+                          v-if="products.length > 1" />
                 <v-select class="me-2" density="compact" width="200" item-title="name" item-value="value"
                           :label="tt('Allowed Date Difference (Days)')" :disabled="loading" :items="toleranceOptions"
                           v-model="toleranceDays" />
@@ -159,11 +162,14 @@ const fileName = ref<string>('');
 const statement = ref<BankStatement | undefined>(undefined);
 const bookTransactions = ref<BookTransaction<BookItem>[] | undefined>(undefined);
 const toleranceDays = ref<number>(DEFAULT_TOLERANCE_DAYS);
+const selectedProduct = ref<string>('');
 const activeTab = ref<string>('missingInBook');
 
 const toleranceOptions = computed<NameNumeralValue[]>(() => [0, 1, 2, 3, 5, 7, 14].map(value => ({ value: value, name: formatNumberToLocalizedNumerals(value) })));
-const statementTransactions = computed<BankStatementTransaction[]>(() => (statement.value?.transactions ?? []).filter(item => item.currency === account.value?.currency));
-const skippedCurrencyCount = computed<number>(() => (statement.value?.transactions.length ?? 0) - statementTransactions.value.length);
+const products = computed<string[]>(() => getProductsOrderByCount(statement.value));
+const productTransactions = computed<BankStatementTransaction[]>(() => (statement.value?.transactions ?? []).filter(item => (item.product ?? '') === selectedProduct.value));
+const statementTransactions = computed<BankStatementTransaction[]>(() => productTransactions.value.filter(item => item.currency === account.value?.currency));
+const skippedCurrencyCount = computed<number>(() => productTransactions.value.length - statementTransactions.value.length);
 const bankNetAmount = computed<number>(() => statementTransactions.value.reduce((total, item) => total + item.signedAmount, 0));
 const comparison = computed<BankStatementComparison<BookItem> | undefined>(() => bookTransactions.value ? compareBankStatement(statementTransactions.value, bookTransactions.value, toleranceDays.value) : undefined);
 
@@ -209,6 +215,16 @@ const rows = computed<ComparisonRow[]>(() => {
 });
 
 const rowsTotalAmount = computed<number>(() => rows.value.reduce((total, item) => total + item.signedAmount, 0));
+
+function getProductsOrderByCount(statement: BankStatement | undefined): string[] {
+    const counts: Record<string, number> = {};
+
+    for (const item of statement?.transactions ?? []) {
+        counts[item.product ?? ''] = (counts[item.product ?? ''] ?? 0) + 1;
+    }
+
+    return Object.keys(counts).sort((a, b) => counts[b]! - counts[a]!);
+}
 
 function getBankRow(item: BankStatementTransaction): ComparisonRow {
     return {
@@ -276,6 +292,7 @@ function onFileSelected(event: Event): void {
 
         fileName.value = file.name;
         statement.value = result;
+        selectedProduct.value = getProductsOrderByCount(result)[0] ?? '';
         bookTransactions.value = undefined;
         activeTab.value = 'missingInBook';
 
@@ -294,6 +311,7 @@ function loadBookTransactions(): void {
     const accountId = account.value?.id;
 
     if (!accountId || !statementTransactions.value.length) {
+        bookTransactions.value = undefined;
         return;
     }
 

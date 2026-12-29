@@ -68,6 +68,47 @@ describe('parseBankStatement', () => {
     });
 });
 
+describe('parseBankStatement with running balances', () => {
+    const header = 'Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance';
+    const parse = (...rows: string[]) => parseBankStatement([header, ...rows, ''].join('\n')) as BankStatement;
+
+    it('parses signed amounts, dates, products and quoted descriptions', () => {
+        const result = parse(
+            'Transfer,Savings,2001-05-03 02:00:00,2001-05-03 02:00:00,Pocket,20.00,0.00,EUR,COMPLETED,70.00',
+            'Topup,Current,2001-05-01 10:00:00,2001-05-01 10:00:00,Top-up,1000.00,0.00,EUR,COMPLETED,1000.00',
+            'Card Payment,Current,2001-05-01 23:10:00,2001-05-03 09:00:00,"Shop, Ltd",-12.5,0.00,EUR,COMPLETED,987.50'
+        );
+
+        expect(result.totalsMatched).toBe(true);
+        expect(result.transactions.map(item => item.signedAmount)).toEqual([2000, 100000, -1250]);
+        expect(result.transactions[2]).toMatchObject({ valueDate: '2001-05-01', bookingDate: '2001-05-03', description: 'Shop, Ltd', product: 'Current', directionUncertain: false });
+    });
+
+    it('includes the fee in the amount', () => {
+        const result = parse(
+            'Topup,Current,2001-05-01 10:00:00,2001-05-01 10:00:00,A,100.00,0.00,EUR,COMPLETED,100.00',
+            'ATM,Current,2001-05-02 10:00:00,2001-05-02 10:00:00,B,-50.00,1.00,EUR,COMPLETED,49.00'
+        );
+        expect(result.totalsMatched).toBe(true);
+        expect(result.transactions[1]!.signedAmount).toBe(-5100);
+    });
+
+    it('skips reverted transactions and keeps pending ones', () => {
+        const result = parse(
+            'Card Payment,Current,2001-05-01 10:00:00,,A,-1.00,0.00,EUR,REVERTED,',
+            'Card Payment,Current,2001-05-02 10:00:00,,B,-2.00,0.00,EUR,PENDING,'
+        );
+        expect(result.transactions).toHaveLength(1);
+        expect(result.transactions[0]).toMatchObject({ description: 'B', bookingDate: '2001-05-02' });
+    });
+
+    it('detects a missing row and an unreadable row', () => {
+        const first = 'Topup,Current,2001-05-01 10:00:00,2001-05-01 10:00:00,A,100.00,0.00,EUR,COMPLETED,100.00';
+        expect(parse(first, 'Card Payment,Current,2001-05-02 10:00:00,2001-05-02 10:00:00,B,-5.00,0.00,EUR,COMPLETED,85.00').totalsMatched).toBe(false);
+        expect(parse(first, 'Card Payment,Current,2001-05-02 10:00:00,2001-05-02 10:00:00,B,x,0.00,EUR,COMPLETED,85.00')).toEqual({ invalidLine: 3 });
+    });
+});
+
 describe('compareBankStatement', () => {
     it('matches any day between the value date and the booking date, and within the tolerance', () => {
         const result = compareBankStatement([bank('2001-12-05', '2001-12-08', -4321), bank('2001-12-10', '2001-12-10', -100)], [book('2001-12-07', -4321), book('2001-12-13', -100)], 3);

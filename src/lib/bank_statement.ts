@@ -14,6 +14,10 @@ const TRANSACTION_ID_COLUMN: string = 'id transakcije';
 const COUNTERPARTY_COLUMN_PREFIX: string = 'prejemnik';
 const DESCRIPTION_COLUMN_PREFIX: string = 'opis';
 
+const RUNNING_BALANCE_STATEMENT_COLUMNS = ['product', 'started date', 'completed date', 'description', 'amount', 'fee', 'currency', 'state', 'balance'] as const;
+const RUNNING_BALANCE_STATEMENT_COMPLETED_STATE: string = 'completed';
+const RUNNING_BALANCE_STATEMENT_PENDING_STATE: string = 'pending';
+
 // signed amounts are in 1/100 of the currency unit, positive means money coming in to the account
 export interface BankStatementTransaction {
     readonly index: number;
@@ -26,11 +30,13 @@ export interface BankStatementTransaction {
     readonly signedAmount: number;
     // the bank exports some card refunds as a negative credit, so the real direction cannot be determined from the file
     readonly directionUncertain: boolean;
+    // the pocket or sub-account in the bank, only available if the file contains transactions of several of them
+    readonly product?: string;
 }
 
 export interface BankStatement {
     readonly transactions: BankStatementTransaction[];
-    // false if the sums of the rows do not equal the totals printed in the file, undefined if the file has no totals
+    // false if the rows do not add up to the totals or balances in the file, undefined if the file has neither of them
     readonly totalsMatched: boolean | undefined;
 }
 
@@ -59,7 +65,7 @@ export function decodeBankStatement(data: ArrayBuffer): string {
     }
 }
 
-function splitRow(line: string): string[] {
+function splitRow(line: string, separator: string): string[] {
     const columns: string[] = [];
     let column = '';
     let quoted = false;
@@ -78,7 +84,7 @@ function splitRow(line: string): string[] {
             }
         } else if (char === '"' && column === '') {
             quoted = true;
-        } else if (char === ';') {
+        } else if (char === separator) {
             columns.push(column.trim());
             column = '';
         } else {
@@ -121,7 +127,100 @@ function parseStatementDate(value: string): TextualYearMonthDay | undefined {
 
 // returns undefined if the content is not a supported statement, or the line number if a row is unreadable
 export function parseBankStatement(content: string): BankStatement | { readonly invalidLine: number } | undefined {
-    const rows = content.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/).map(splitRow);
+    const lines = content.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
+    return parseDebitCreditStatement(lines) ?? parseRunningBalanceStatement(lines);
+}
+
+function parseDecimalPointAmount(value: string): number | undefined {
+    if (!/^-?\d+(\.\d{1,2})?$/.test(value)) {
+        return undefined;
+    }
+
+    return parseStatementAmount(value.replace('.', ','));
+}
+
+function parseIsoDate(value: string): TextualYearMonthDay | undefined {
+    const parts = /^(\d{4})-(\d{2})-(\d{2})( \d{2}:\d{2}(:\d{2})?)?$/.exec(value);
+    return parts ? parseStatementDate(`${parts[3]}.${parts[2]}.${parts[1]}`) : undefined;
+}
+
+// comma separated file having one signed amount column and the balance after each transaction
+function parseRunningBalanceStatement(lines: string[]): BankStatement | { readonly invalidLine: number } | undefined {
+    const rows = lines.map(line => splitRow(line, ','));
+    const header = (rows[0] ?? []).map(column => column.toLowerCase());
+
+    if (!RUNNING_BALANCE_STATEMENT_COLUMNS.every(column => header.includes(column))) {
+        return undefined;
+    }
+
+    const transactions: BankStatementTransaction[] = [];
+    // the expected balance after the previous transaction of every product and currency
+    const balances: Record<string, number> = {};
+    let balancesMatched = true;
+
+    for (let i = 1; i < rows.length; i++) {
+        const row = rows[i]!;
+
+        if (row.every(column => !column)) {
+            continue;
+        }
+
+        const getValue = (column: typeof RUNNING_BALANCE_STATEMENT_COLUMNS[number]): string => row[header.indexOf(column)] ?? '';
+        const state = getValue('state').toLowerCase();
+
+        // reverted and declined transactions did not move any money
+        if (state && state !== RUNNING_BALANCE_STATEMENT_COMPLETED_STATE && state !== RUNNING_BALANCE_STATEMENT_PENDING_STATE) {
+            continue;
+        }
+
+        const startedDate = parseIsoDate(getValue('started date'));
+        const completedDate = getValue('completed date') ? parseIsoDate(getValue('completed date')) : startedDate;
+        const amount = parseDecimalPointAmount(getValue('amount'));
+        const fee = parseDecimalPointAmount(getValue('fee') || '0');
+        const balance = getValue('balance') ? parseDecimalPointAmount(getValue('balance')) : null;
+        const currency = getValue('currency');
+        const product = getValue('product');
+
+        if (!state || !currency || !startedDate || !completedDate || amount === undefined || fee === undefined || balance === undefined) {
+            return { invalidLine: i + 1 };
+        }
+
+        const signedAmount = amount - fee;
+
+        if (balance !== null) {
+            const balanceKey = `${product}|${currency}`;
+            const previousBalance = balances[balanceKey];
+
+            if (previousBalance !== undefined && previousBalance + signedAmount !== balance) {
+                balancesMatched = false;
+            }
+
+            balances[balanceKey] = balance;
+        }
+
+        transactions.push({
+            index: transactions.length,
+            currency: currency,
+            valueDate: startedDate,
+            bookingDate: completedDate,
+            bankTransactionId: '',
+            counterparty: '',
+            description: getValue('description'),
+            signedAmount: signedAmount,
+            directionUncertain: false,
+            product: product
+        });
+    }
+
+    return {
+        transactions: transactions,
+        totalsMatched: balancesMatched
+    };
+}
+
+// semicolon separated file having separate debit and credit columns
+function parseDebitCreditStatement(lines: string[]): BankStatement | { readonly invalidLine: number } | undefined {
+    const rows = lines.map(line => splitRow(line, ';'));
     const lowerCaseRows = rows.map(row => row.map(column => column.toLowerCase()));
     const headerIndex = lowerCaseRows.findIndex(row => row.includes(VALUE_DATE_COLUMN) && row.includes(DEBIT_COLUMN) && row.includes(CREDIT_COLUMN));
     const header = lowerCaseRows[headerIndex];
