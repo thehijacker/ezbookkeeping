@@ -1,7 +1,7 @@
 import type { TextualYearMonthDay } from '@/core/datetime.ts';
 import { TransactionType } from '@/core/transaction.ts';
 
-import type { TransactionReconciliationStatementResponseItem } from '@/models/transaction.ts';
+import type { TransactionInfoResponse, TransactionReconciliationStatementResponseItem } from '@/models/transaction.ts';
 
 const MILLISECONDS_PER_DAY: number = 24 * 60 * 60 * 1000;
 
@@ -24,6 +24,8 @@ export interface BankStatementTransaction {
     readonly currency: string;
     readonly valueDate: TextualYearMonthDay;
     readonly bookingDate: TextualYearMonthDay;
+    // the local time (HH:mm:ss) on the value date, only available if the file contains it
+    readonly valueTime?: string;
     readonly bankTransactionId: string;
     readonly counterparty: string;
     readonly description: string;
@@ -203,6 +205,7 @@ function parseRunningBalanceStatement(lines: string[]): BankStatement | { readon
             currency: currency,
             valueDate: startedDate,
             bookingDate: completedDate,
+            valueTime: /\d{2}:\d{2}(:\d{2})?$/.exec(getValue('started date'))?.[0],
             bankTransactionId: '',
             counterparty: '',
             description: getValue('description'),
@@ -310,7 +313,7 @@ function isTotalsMatched(rowsBeforeHeader: string[][], lowerCaseRows: string[][]
     return true;
 }
 
-export function getSignedAmountInAccount(transaction: TransactionReconciliationStatementResponseItem, accountId: string): number {
+export function getSignedAmountInAccount(transaction: TransactionInfoResponse & Partial<TransactionReconciliationStatementResponseItem>, accountId: string): number {
     if (transaction.type === TransactionType.Income) {
         return transaction.sourceAmount;
     } else if (transaction.type === TransactionType.Expense) {
@@ -318,7 +321,7 @@ export function getSignedAmountInAccount(transaction: TransactionReconciliationS
     } else if (transaction.type === TransactionType.Transfer) {
         return transaction.destinationAccountId === accountId ? transaction.destinationAmount : -transaction.sourceAmount;
     } else {
-        return Number(transaction.accountClosingBalance) - Number(transaction.accountOpeningBalance);
+        return Number(transaction.accountClosingBalance ?? 0) - Number(transaction.accountOpeningBalance ?? 0);
     }
 }
 

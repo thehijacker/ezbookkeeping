@@ -81,7 +81,7 @@ describe('parseBankStatement with running balances', () => {
 
         expect(result.totalsMatched).toBe(true);
         expect(result.transactions.map(item => item.signedAmount)).toEqual([2000, 100000, -1250]);
-        expect(result.transactions[2]).toMatchObject({ valueDate: '2001-05-01', bookingDate: '2001-05-03', description: 'Shop, Ltd', product: 'Current', directionUncertain: false });
+        expect(result.transactions[2]).toMatchObject({ valueDate: '2001-05-01', valueTime: '23:10:00', bookingDate: '2001-05-03', description: 'Shop, Ltd', product: 'Current', directionUncertain: false });
     });
 
     it('includes the fee in the amount', () => {

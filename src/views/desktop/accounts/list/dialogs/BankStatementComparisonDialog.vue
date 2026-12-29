@@ -64,9 +64,12 @@
                             {{ tt('Possibly entered with another date or type') }}:
                             <a class="cursor-pointer" @click="showTransaction(item.similar.source)">{{ formatDate(item.similar.date) }}, {{ formatAmount(item.similar.signedAmount) }} {{ item.similar.source.comment }}</a>
                         </div>
+                        <div class="text-body-small text-medium-emphasis" v-if="item.suggestion">
+                            {{ tt('Will be filled in like') }}: {{ getSuggestionDescription(item.suggestion) }}
+                        </div>
                     </template>
                     <template #item.operation="{ item }">
-                        <v-btn density="compact" variant="text" color="primary" :disabled="loading" @click="addTransaction(item.bankTransaction)" v-if="activeTab === 'missingInBook' && item.bankTransaction">
+                        <v-btn density="compact" variant="text" color="primary" :disabled="loading" @click="addTransaction(item.bankTransaction, item.suggestion)" v-if="activeTab === 'missingInBook' && item.bankTransaction">
                             {{ tt('Add') }}
                         </v-btn>
                         <v-btn density="compact" variant="text" color="default" :disabled="loading" @click="showTransaction(item.bookTransaction)" v-else-if="item.bookTransaction && item.bookTransaction.type !== TransactionType.ModifyBalance">
@@ -97,6 +100,7 @@ import { useI18n } from '@/locales/helpers.ts';
 
 import { useAccountsStore } from '@/stores/account.ts';
 import { useTransactionCategoriesStore } from '@/stores/transactionCategory.ts';
+import { useTransactionTagsStore } from '@/stores/transactionTag.ts';
 import { useTransactionsStore } from '@/stores/transaction.ts';
 import { useDesktopPageStore } from '@/stores/desktopPage.ts';
 
@@ -105,7 +109,7 @@ import type { DateTime, TextualYearMonthDay } from '@/core/datetime.ts';
 import { TransactionType } from '@/core/transaction.ts';
 
 import type { Account } from '@/models/account.ts';
-import { Transaction, type TransactionReconciliationStatementResponseItem } from '@/models/transaction.ts';
+import { Transaction, type TransactionInfoResponse, type TransactionReconciliationStatementResponseItem } from '@/models/transaction.ts';
 
 import {
     type BankStatement,
@@ -118,6 +122,9 @@ import {
     getSignedAmountInAccount,
     parseBankStatement
 } from '@/lib/bank_statement.ts';
+import { type SuggestionCandidate, findSuggestion } from '@/lib/bank_statement_suggestion.ts';
+import logger from '@/lib/logger.ts';
+import services from '@/lib/services.ts';
 import { getYearMonthDayDateTime, parseDateTimeFromUnixTimeWithTimezoneOffset } from '@/lib/datetime.ts';
 import { parseBigDecimal } from '@/lib/numeral.ts';
 
@@ -137,18 +144,22 @@ interface ComparisonRow {
     readonly counterparty?: string;
     readonly directionUncertain?: boolean;
     readonly similar?: BookTransaction<BookItem>;
+    readonly suggestion?: TransactionInfoResponse;
     readonly bankTransaction?: BankStatementTransaction;
     readonly bookTransaction?: BookItem;
 }
 
 // transactions are also loaded some days around the statement period to find those entered with a wrong date
 const EXTRA_DAYS_TO_LOAD: number = 31;
+// older transactions are used to fill in the category, tags and transfer account of a new transaction
+const HISTORY_MONTHS_TO_LOAD: number = 12;
 const DEFAULT_TOLERANCE_DAYS: number = 3;
 
 const { tt, formatDateTimeToShortDate, formatNumberToLocalizedNumerals, formatAmountToLocalizedNumeralsWithCurrency } = useI18n();
 
 const accountsStore = useAccountsStore();
 const transactionCategoriesStore = useTransactionCategoriesStore();
+const transactionTagsStore = useTransactionTagsStore();
 const transactionsStore = useTransactionsStore();
 const desktopPageStore = useDesktopPageStore();
 
@@ -161,6 +172,7 @@ const account = ref<Account | undefined>(undefined);
 const fileName = ref<string>('');
 const statement = ref<BankStatement | undefined>(undefined);
 const bookTransactions = ref<BookTransaction<BookItem>[] | undefined>(undefined);
+const historyTransactions = ref<TransactionInfoResponse[]>([]);
 const toleranceDays = ref<number>(DEFAULT_TOLERANCE_DAYS);
 const selectedProduct = ref<string>('');
 const activeTab = ref<string>('missingInBook');
@@ -172,6 +184,31 @@ const statementTransactions = computed<BankStatementTransaction[]>(() => product
 const skippedCurrencyCount = computed<number>(() => productTransactions.value.length - statementTransactions.value.length);
 const bankNetAmount = computed<number>(() => statementTransactions.value.reduce((total, item) => total + item.signedAmount, 0));
 const comparison = computed<BankStatementComparison<BookItem> | undefined>(() => bookTransactions.value ? compareBankStatement(statementTransactions.value, bookTransactions.value, toleranceDays.value) : undefined);
+
+const suggestionCandidates = computed<SuggestionCandidate<TransactionInfoResponse>[]>(() => {
+    const accountId = account.value?.id ?? '';
+    const matchedBankTransactions = new Map((comparison.value?.matched ?? []).map(item => [getTransactionKey(item.bookTransaction.source), item.bankTransaction]));
+    const candidates: SuggestionCandidate<TransactionInfoResponse>[] = [];
+
+    for (const item of historyTransactions.value) {
+        const inSameAccount = item.sourceAccountId === accountId || item.destinationAccountId === accountId;
+
+        if (item.type === TransactionType.ModifyBalance || (item.type === TransactionType.Transfer && (!inSameAccount || !isTransferReusable(item)))) {
+            continue;
+        }
+
+        candidates.push({
+            time: item.time,
+            signedAmount: getSignedAmountInAccount(item, accountId),
+            comment: item.comment,
+            inSameAccount: inSameAccount,
+            bankTransaction: matchedBankTransactions.get(getTransactionKey(item)),
+            source: item
+        });
+    }
+
+    return candidates;
+});
 
 const headers = computed<object[]>(() => [
     { key: 'date', value: 'date', title: tt('Date'), nowrap: true },
@@ -207,7 +244,8 @@ const rows = computed<ComparisonRow[]>(() => {
 
         result = comparison.value.missingInBook.map(item => ({
             ...getBankRow(item),
-            similar: findSimilarBookTransaction(item, unmatchedTransactions)
+            similar: findSimilarBookTransaction(item, unmatchedTransactions),
+            suggestion: findSuggestion(item, suggestionCandidates.value)?.source
         }));
     }
 
@@ -226,6 +264,26 @@ function getProductsOrderByCount(statement: BankStatement | undefined): string[]
     return Object.keys(counts).sort((a, b) => counts[b]! - counts[a]!);
 }
 
+// both sides of a transfer have their own id, so the id cannot be used to find the same transaction
+function getTransactionKey(item: TransactionInfoResponse): string {
+    return [item.type, item.time, item.sourceAccountId, item.type === TransactionType.Transfer ? item.destinationAccountId : '', item.sourceAmount, item.categoryId, item.comment].join('|');
+}
+
+function getOtherAccountId(item: TransactionInfoResponse): string {
+    return item.sourceAccountId === account.value?.id ? item.destinationAccountId : item.sourceAccountId;
+}
+
+function isTransferReusable(item: TransactionInfoResponse): boolean {
+    const otherAccount = accountsStore.allAccountsMap[getOtherAccountId(item)];
+    return !!otherAccount && !otherAccount.hidden && otherAccount.id !== account.value?.id && otherAccount.currency === account.value?.currency;
+}
+
+function getSuggestionDescription(item: TransactionInfoResponse): string {
+    const accountName = item.type === TransactionType.Transfer ? `${tt('Transfer')}: ${accountsStore.allAccountsMap[getOtherAccountId(item)]?.name ?? ''}` : '';
+    const tagNames = item.tagIds.map(tagId => transactionTagsStore.allTransactionTagsMap[tagId]).filter(tag => tag && !tag.hidden).map(tag => `#${tag!.name}`).join(' ');
+    return [accountName, getBookDescription(item), tagNames].filter(text => !!text).join(' · ');
+}
+
 function getBankRow(item: BankStatementTransaction): ComparisonRow {
     return {
         key: `bank-${item.index}`,
@@ -239,7 +297,7 @@ function getBankRow(item: BankStatementTransaction): ComparisonRow {
     };
 }
 
-function getBookDescription(item: BookItem): string {
+function getBookDescription(item: TransactionInfoResponse): string {
     const categoryName = transactionCategoriesStore.allTransactionCategoriesMap[item.categoryId]?.name ?? '';
     return [categoryName, item.comment].filter(text => !!text).join(' · ');
 }
@@ -262,6 +320,7 @@ function open(options: { account: Account }): void {
     fileName.value = '';
     statement.value = undefined;
     bookTransactions.value = undefined;
+    historyTransactions.value = [];
     toleranceDays.value = DEFAULT_TOLERANCE_DAYS;
     activeTab.value = 'missingInBook';
     loading.value = false;
@@ -318,14 +377,21 @@ function loadBookTransactions(): void {
     const dates = statementTransactions.value.flatMap(item => [item.valueDate, item.bookingDate]).sort();
     loading.value = true;
 
+    const endTime = toDateTime(dates[dates.length - 1]!).add(EXTRA_DAYS_TO_LOAD, 'days').getUnixTime();
+
     Promise.all([
         accountsStore.loadAllAccounts({ force: false }),
-        transactionCategoriesStore.loadAllCategories({ force: false })
-    ]).then(() => transactionsStore.getReconciliationStatements({
-        accountId: accountId,
-        startTime: toDateTime(dates[0]!).subtract(EXTRA_DAYS_TO_LOAD, 'days').getUnixTime(),
-        endTime: toDateTime(dates[dates.length - 1]!).add(EXTRA_DAYS_TO_LOAD, 'days').getUnixTime()
-    })).then(result => {
+        transactionCategoriesStore.loadAllCategories({ force: false }),
+        transactionTagsStore.loadAllTags({ force: false })
+    ]).then(() => Promise.all([
+        transactionsStore.getReconciliationStatements({
+            accountId: accountId,
+            startTime: toDateTime(dates[0]!).subtract(EXTRA_DAYS_TO_LOAD, 'days').getUnixTime(),
+            endTime: endTime
+        }),
+        loadHistoryTransactions(toDateTime(dates[0]!).subtract(HISTORY_MONTHS_TO_LOAD, 'months').getUnixTime(), endTime)
+    ])).then(([result, history]) => {
+        historyTransactions.value = history;
         bookTransactions.value = result.transactions.map(item => ({
             date: parseDateTimeFromUnixTimeWithTimezoneOffset(item.time, item.utcOffset).getGregorianCalendarYearDashMonthDashDay(),
             signedAmount: getSignedAmountInAccount(item, accountId),
@@ -341,12 +407,31 @@ function loadBookTransactions(): void {
     });
 }
 
-function addTransaction(item: BankStatementTransaction): void {
+// the comparison also works without the history, only nothing is suggested then
+function loadHistoryTransactions(startTime: number, endTime: number): Promise<TransactionInfoResponse[]> {
+    return services.getAllTransactions({ startTime: startTime, endTime: endTime }).then(response => response.data?.result ?? []).catch(error => {
+        logger.error('failed to load transactions for suggestions', error);
+        return [];
+    });
+}
+
+function addTransaction(item: BankStatementTransaction, suggestion?: TransactionInfoResponse): void {
+    const [hour, minute, second] = (item.valueTime ?? '12:00:00').split(':').map(Number);
+    const isTransfer = suggestion?.type === TransactionType.Transfer;
+    const isOutflow = item.signedAmount < 0;
+    const accountId = account.value?.id;
+    const otherAccountId = suggestion && isTransfer ? getOtherAccountId(suggestion) : undefined;
+    const amount = Math.abs(item.signedAmount);
+
     openEditDialog({
-        time: toDateTime(item.valueDate).set({ hour: 12 }).getUnixTime(),
-        type: item.signedAmount < 0 ? TransactionType.Expense : TransactionType.Income,
-        amount: Math.abs(item.signedAmount),
-        accountId: account.value?.id,
+        time: toDateTime(item.valueDate).set({ hour: hour, minute: minute, second: second ?? 0 }).getUnixTime(),
+        type: isTransfer ? TransactionType.Transfer : (isOutflow ? TransactionType.Expense : TransactionType.Income),
+        amount: amount,
+        destinationAmount: isTransfer ? amount : undefined,
+        accountId: isTransfer && !isOutflow ? otherAccountId : accountId,
+        destinationAccountId: isTransfer ? (isOutflow ? otherAccountId : accountId) : undefined,
+        categoryId: suggestion?.categoryId,
+        tagIds: suggestion?.tagIds.join(',') || undefined,
         comment: item.description || item.counterparty,
         noTransactionDraft: true
     });
